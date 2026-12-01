@@ -233,7 +233,6 @@
         <button class="btn-primary" id="bkp-now" disabled>Back up to OneDrive</button>
         <button class="btn-ghost" id="bkp-import" disabled>Import a backup file</button>
         <button class="btn-ghost" id="bkp-check" disabled>Check the photos</button>
-        <button class="btn-ghost" id="bkp-old" disabled>Copy from the old OneDrive files</button>
       </div>
       <input type="file" id="bkp-file" accept=".gz,.json,application/json,application/gzip" style="display:none;" />
       <pre class="bkp-log" id="bkp-log" style="display:none;"></pre>
@@ -377,7 +376,7 @@
   var CLIENT_ID = '065e280d-3278-4839-90b4-2b16abac7584';
   var ONEDRIVE_FOLDER = 'marc.kirsten/Browser Tools/Inventory Management';
   var BACKUP_FOLDER = ONEDRIVE_FOLDER + '/Backup';
-  var VERSION = '2026-12-02 · inventory locator v2.0 (Supabase)';
+  var VERSION = '2026-12-02 · inventory locator v2.1 (Supabase)';
   // ====================
 
   var MSAL_SRC = 'https://cdn.jsdelivr.net/npm/@azure/msal-browser@3/lib/msal-browser.min.js';
@@ -436,7 +435,6 @@
   var bkpLog = document.getElementById('bkp-log');
   var bkpSignin = document.getElementById('bkp-signin');
   var bkpNow = document.getElementById('bkp-now');
-  var bkpOld = document.getElementById('bkp-old');
   var bkpCheck = document.getElementById('bkp-check');
   var bkpImport = document.getElementById('bkp-import');
   var bkpFile = document.getElementById('bkp-file');
@@ -1529,7 +1527,6 @@
     bkpSignin.style.display = odReady ? 'none' : 'inline-block';
     bkpSignin.disabled = busy;
     bkpNow.disabled = busy || !odReady || !writable;
-    bkpOld.disabled = busy || !odReady || !writable;
     bkpCheck.disabled = busy || !writable;
     bkpImport.disabled = busy || !writable;
     var last = '';
@@ -1550,7 +1547,6 @@
 
   bkpSignin.addEventListener('click', msSignIn);
   bkpNow.addEventListener('click', function(){ runBackup(); });
-  bkpOld.addEventListener('click', function(){ importOld(); });
   bkpCheck.addEventListener('click', function(){ checkPhotos(); });
   bkpImport.addEventListener('click', function(){ bkpFile.value = ''; bkpFile.click(); });
   bkpFile.addEventListener('change', function(){ if (bkpFile.files[0]) importBackup(bkpFile.files[0]); });
@@ -1701,76 +1697,6 @@
     } catch(err){
       console.error(err);
       logMsg('CHECK PROBLEM: ' + sbFail(err));
-    }
-    setBusy(false);
-  }
-
-  function validIso(s){ var d = new Date(s); return (s && !isNaN(d.getTime())) ? d.toISOString() : null; }
-
-  // One-time copy of the old OneDrive files (inventory.csv, containers.csv, photos/, containers/) into the database.
-  // Nothing in OneDrive is changed or deleted.
-  async function importOld(){
-    if (busy || !writable) return;
-    setBusy(true); bkpLogClear();
-    try {
-      if (!(await odToken())){ odReady = false; throw new Error('The OneDrive sign-in has lapsed. Press "Sign in with Microsoft", then try again.'); }
-      logMsg('Reading the old OneDrive files…');
-      var oldItems = csvToItems(await graphReadText('/' + ONEDRIVE_FOLDER + '/inventory.csv'));
-      var oldConts = csvToContainers(await graphReadText('/' + ONEDRIVE_FOLDER + '/containers.csv'));
-      var haveI = {}, haveC = {};
-      items.forEach(function(x){ haveI[x.id] = true; });
-      containers.forEach(function(x){ haveC[x.id] = true; });
-      var newC = oldConts.filter(function(c){ return !haveC[c.id]; });
-      var newI = oldItems.filter(function(i){ return !haveI[i.id]; });
-      if (!newC.length && !newI.length){
-        logMsg(oldItems.length || oldConts.length ? 'Nothing to copy: everything in the old files is already in the database.' : 'No inventory.csv or containers.csv found in ' + ONEDRIVE_FOLDER + '.');
-        setBusy(false); return;
-      }
-      if (!confirm('Copy ' + newI.length + ' item(s) and ' + newC.length + ' container image(s), with their photos, from the old OneDrive files into the database?\n\nNothing in OneDrive is changed or deleted.')){ logMsg('Cancelled.'); setBusy(false); return; }
-
-      var base = Date.now(), done = 0, total = newC.length + newI.length, problems = [];
-      async function copyPhoto(folder, filename){
-        if (!filename) return null;
-        var blob = await graphReadBlob('/' + ONEDRIVE_FOLDER + '/' + folder + '/' + filename);
-        var fid = newFileId();
-        var up = await sb.storage.from(FILE_BUCKET).upload(user.id + '/' + fid, blob, { contentType: 'image/jpeg', upsert: false });
-        if (up.error) throw up.error;
-        return { id: fid, name: filename, size: blob.size, sb: true };
-      }
-      function progress(){ logMsg('Copying… ' + done + ' of ' + total, done > 0); }
-      logMsg('Copying… 0 of ' + total);
-
-      for (var ci = 0; ci < newC.length; ci++){
-        var c = newC[ci], cfile = null;
-        try { cfile = await copyPhoto('containers', c.photo); }
-        catch(e){ problems.push('Container image "' + c.name + '": picture not copied (' + sbFail(e) + ')'); }
-        var crow = { id: c.id, name: c.name || 'Container', file: cfile, created_at: new Date(base - (newC.length - ci) * 1000).toISOString() };
-        var cu = validIso(c.updated); if (cu) crow.updated_at = cu;
-        var cr = await sb.from('inventory_containers').insert(crow);
-        if (cr.error){ problems.push('Container image "' + c.name + '": ' + sbFail(cr.error)); if (cfile) await removeFiles([cfile]); }
-        done++; progress();
-      }
-      for (var ii = 0; ii < newI.length; ii++){
-        var it = newI[ii], ifile = null;
-        try { ifile = await copyPhoto('photos', it.photo); }
-        catch(e){ problems.push('"' + it.description + '": photo not copied (' + sbFail(e) + ')'); }
-        it.file = ifile;
-        if (!it.description) it.description = 'Untitled item';
-        var irow = toRow(it);
-        irow.created_at = new Date(base - ii * 1000).toISOString();
-        var iu = validIso(it.updated); if (iu) irow.updated_at = iu;
-        var ir = await sb.from('inventory_items').insert(irow);
-        if (ir.error){ problems.push('"' + it.description + '": ' + sbFail(ir.error)); if (ifile) await removeFiles([ifile]); }
-        done++; progress();
-      }
-      logMsg('Finished copying ' + total + ' record(s), ' + problems.length + ' problem(s).', true);
-      problems.slice(0, 15).forEach(function(p){ logMsg('  ' + p); });
-      await loadAllData();
-      okStatus(); render();
-      logMsg('The old OneDrive files were left where they are. Run Back up to OneDrive next.');
-    } catch(err){
-      console.error(err);
-      logMsg('COPY PROBLEM: ' + sbFail(err));
     }
     setBusy(false);
   }
