@@ -171,6 +171,11 @@
   .item-actions svg{ width:15px; height:15px; }
 
   .empty-state{ text-align:center; color:var(--ink-faint); font-size:14px; padding:3rem 1rem; }
+  .panel-actions{ display:flex; flex-wrap:wrap; gap:8px; }
+  .bkp-log{ margin:0; max-height:220px; overflow:auto; white-space:pre-wrap; word-break:break-word; font-family:var(--font-mono); font-size:12px; color:var(--ink-soft); background:var(--bg); border-radius:var(--radius-sm); padding:8px 10px; }
+  .form-grid input[type="email"], .form-grid input[type="password"]{ font-family:var(--font-ui); font-size:14px; color:var(--ink); padding:9px 11px; border:1px solid var(--line); border-radius:var(--radius-sm); background:var(--bg); width:100%; }
+  .form-grid input[type="email"]:focus, .form-grid input[type="password"]:focus{ outline:none; border-color:var(--amber); background:var(--paper); }
+  .version{ text-align:center; font-size:11.5px; color:var(--ink-faint); margin:2rem 0 0; }
 </style>
 </head>
 <body>
@@ -178,7 +183,7 @@
   <header>
     <div>
       <h1>Inventory locator<span class="count-badge" id="header-count" style="display:none;"></span></h1>
-      <p class="tagline">Backed by a real spreadsheet, not the browser.</p>
+      <p class="tagline">Stored in Supabase, backed up to OneDrive.</p>
     </div>
   </header>
 
@@ -193,16 +198,49 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 4v6h6"/><path d="M20 20v-6h-6"/><path d="M5 15a8 8 0 0 0 14-4"/><path d="M19 9A8 8 0 0 0 5 13"/></svg>
         Reload
       </button>
-      <button class="icon-btn" id="connect-btn">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M8 12l3 3 5-6"/></svg>
-        <span id="connect-btn-label">Sign in with Microsoft</span>
-      </button>
       <button class="icon-btn" id="containers-btn" disabled>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
         Container images
       </button>
+      <button class="icon-btn" id="backup-btn" disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 19h16"/></svg>
+        Backup
+      </button>
+      <button class="icon-btn" id="signout-btn" style="display:none;">Sign out</button>
     </div>
     <div class="progress" id="progress" role="progressbar" aria-label="Loading"><div class="progress-bar"></div></div>
+  </div>
+
+  <div class="form-panel open" id="gate">
+    <form class="form-grid" id="gate-form">
+      <p class="form-section-label">Sign in to open your inventory</p>
+      <input type="email" id="gate-email" placeholder="Email" autocomplete="username" required />
+      <input type="password" id="gate-pw" placeholder="Password" autocomplete="current-password" required />
+      <p class="form-error" id="gate-error"></p>
+      <div class="form-actions">
+        <button type="submit" class="btn-primary" id="gate-btn">Sign in</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="form-panel" id="backup-panel">
+    <div class="form-grid">
+      <p class="form-section-label">Backup and restore (OneDrive is used only for this)</p>
+      <p class="paste-hint" id="bkp-state" style="margin:0;"></p>
+      <p class="paste-hint" id="bkp-last" style="margin:0;"></p>
+      <div class="panel-actions">
+        <button class="btn-ghost" id="bkp-signin" style="display:none;">Sign in with Microsoft</button>
+        <button class="btn-primary" id="bkp-now" disabled>Back up to OneDrive</button>
+        <button class="btn-ghost" id="bkp-import" disabled>Import a backup file</button>
+        <button class="btn-ghost" id="bkp-check" disabled>Check the photos</button>
+        <button class="btn-ghost" id="bkp-old" disabled>Copy from the old OneDrive files</button>
+      </div>
+      <input type="file" id="bkp-file" accept=".gz,.json,application/json,application/gzip" style="display:none;" />
+      <pre class="bkp-log" id="bkp-log" style="display:none;"></pre>
+      <div class="form-actions">
+        <button class="btn-ghost" id="bkp-close">Close</button>
+      </div>
+    </div>
   </div>
 
   <div class="form-panel" id="container-panel">
@@ -288,6 +326,7 @@
   <p class="count-label" id="count-label"></p>
   <div class="item-list" id="list"></div>
   <div class="empty-state" id="empty-msg" style="display:none;"></div>
+  <p class="version" id="version"></p>
 </div>
 
 <div class="lightbox" id="lightbox">
@@ -300,7 +339,7 @@
   </div>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3/lib/msal-browser.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
 <script>
 (function(){
   var CSV_NAME = 'inventory.csv';
@@ -327,34 +366,38 @@
     ['updated','updated']
   ];
 
-  // ====== CONFIG — paste your own values here ======
+  // ====== CONFIG ======
+  // Database and photos: Supabase project "Browser Tools" (the publishable key is safe in a public page
+  // because row-level security limits every signed-in user to their own rows and files).
+  var SB_URL = 'https://wdbtaxrkuflttpmjsbio.supabase.co';
+  var SB_KEY = 'sb_publishable_KLD_TY9p-UfYlIbC0EP1RQ_1a7c8Gss';
+  var FILE_BUCKET = 'inventory-files';
+  var AUTH_KEY = 'inventory-sb-auth-v1';
+  // OneDrive is used only for backups (and the one-time copy of the old OneDrive data).
   var CLIENT_ID = '065e280d-3278-4839-90b4-2b16abac7584';
   var ONEDRIVE_FOLDER = 'marc.kirsten/Browser Tools/Inventory Management';
-  // ===================================================
+  var BACKUP_FOLDER = ONEDRIVE_FOLDER + '/Backup';
+  var VERSION = '2026-12-02 · inventory locator v2.0 (Supabase)';
+  // ====================
 
+  var MSAL_SRC = 'https://cdn.jsdelivr.net/npm/@azure/msal-browser@3/lib/msal-browser.min.js';
   var GRAPH = 'https://graph.microsoft.com/v1.0';
   var GRAPH_SCOPES = ['Files.ReadWrite'];
   // Must match the SPA redirect URI registered in Azure exactly (trailing slash, no index.html)
   var REDIRECT_URI = window.location.origin + window.location.pathname.replace(/index\.html$/, '');
   // True when this page is embedded in another page (e.g. the dashboard). Microsoft's sign-in page
-  // refuses to load inside a frame, so a framed page must sign in through a popup window instead.
+  // refuses to load inside a frame, so a framed page signs in to OneDrive through a popup window.
   var FRAMED = (window.self !== window.top);
-  var HINT_KEY = 'inv_login_hint';         // remembered username, so Microsoft can skip the account picker
-  var AUTO_KEY = 'inv_auto_redirect_ts';    // time of the last automatic sign-in redirect (loop guard)
-  var AUTO_COOLDOWN_MS = 5 * 60 * 1000;
-  var msalInstance = new msal.PublicClientApplication({
-    auth: {
-      clientId: CLIENT_ID,
-      authority: 'https://login.microsoftonline.com/consumers',
-      redirectUri: REDIRECT_URI,
-      navigateToLoginRequestUrl: false
-    },
-    cache: { cacheLocation: 'localStorage' }
-  });
-  var msalAccount = null;
-  var accessToken = null;
-  var writable = false;
-  var msalReady = msalInstance.initialize();
+  var HINT_KEY = 'inv_login_hint';              // remembered Microsoft username
+  var MS_RETURN_KEY = 'inv_ms_return';          // set just before leaving for Microsoft sign-in
+  var LAST_BACKUP_KEY = 'inventory-backup-last-v1';
+  var SIGNED_URL_SECONDS = 43200;
+
+  var sb = null;            // Supabase client
+  var user = null;          // signed-in Supabase user
+  var writable = false;     // true once the data has loaded
+  var msalInstance = null, msAccount = null, accessToken = null, odReady = false;
+  var busy = false;         // a backup / import is running
 
   var items = [];
   var containers = [];
@@ -371,14 +414,33 @@
   var emptyEl = document.getElementById('empty-msg');
   var formPanel = document.getElementById('form-panel');
   var addBtn = document.getElementById('add-btn');
-  var connectBtn = document.getElementById('connect-btn');
-  var connectBtnLabel = document.getElementById('connect-btn-label');
+  var signoutBtn = document.getElementById('signout-btn');
+  var backupBtn = document.getElementById('backup-btn');
   var reloadBtn = document.getElementById('reload-btn');
   var statusDot = document.getElementById('status-dot');
   var statusText = document.getElementById('status-text');
   var progressEl = document.getElementById('progress');
   var openFull = document.getElementById('open-full');
   var loading = false;
+
+  var gate = document.getElementById('gate');
+  var gateForm = document.getElementById('gate-form');
+  var gateEmail = document.getElementById('gate-email');
+  var gatePw = document.getElementById('gate-pw');
+  var gateError = document.getElementById('gate-error');
+  var gateBtn = document.getElementById('gate-btn');
+
+  var bkpPanel = document.getElementById('backup-panel');
+  var bkpState = document.getElementById('bkp-state');
+  var bkpLast = document.getElementById('bkp-last');
+  var bkpLog = document.getElementById('bkp-log');
+  var bkpSignin = document.getElementById('bkp-signin');
+  var bkpNow = document.getElementById('bkp-now');
+  var bkpOld = document.getElementById('bkp-old');
+  var bkpCheck = document.getElementById('bkp-check');
+  var bkpImport = document.getElementById('bkp-import');
+  var bkpFile = document.getElementById('bkp-file');
+  var bkpClose = document.getElementById('bkp-close');
 
   var fDescription = document.getElementById('f-description');
   var fQuantity = document.getElementById('f-quantity');
@@ -564,7 +626,7 @@
     });
   }
 
-  // ---------- connection (Microsoft Graph / OneDrive) ----------
+  // ---------- status + loading indicator ----------
   function setStatus(state, text){
     statusDot.className = 'dot ' + state;
     statusText.textContent = text;
@@ -575,7 +637,6 @@
   function setLoading(on, msg){
     loading = !!on;
     progressEl.classList.toggle('on', loading);
-    connectBtn.disabled = loading;   // no second sign-in while one is already running
     if (loading){
       statusDot.className = 'dot loading';
       if (msg) statusText.textContent = msg;
@@ -596,236 +657,183 @@
     listEl.innerHTML = card + card + card + card;
   }
 
-  async function graphRequest(path, options){
-    options = options || {};
-    options.headers = Object.assign({ Authorization: 'Bearer ' + accessToken }, options.headers || {});
-    var res = await fetch(GRAPH + path, options);
-    if (!res.ok){
-      var body = await res.text().catch(function(){ return ''; });
-      var err = new Error('Graph ' + res.status + ': ' + body);
-      err.status = res.status;
-      throw err;
-    }
-    return res;
+  function okStatus(){
+    setStatus('on', 'Signed in as ' + (user && user.email ? user.email : 'you') + ' — ' + items.length + ' item' + (items.length === 1 ? '' : 's'));
   }
 
-  function encPath(p){
-    return p.split('/').map(function(seg){ return encodeURIComponent(seg); }).join('/');
-  }
-
-  async function pathExists(path){
-    try { await graphRequest('/me/drive/root:' + encPath(path)); return true; }
-    catch(e){ return false; }
-  }
-
-  async function ensureFolder(path){
-    if (await pathExists(path)) return;
-    var idx = path.lastIndexOf('/');
-    var parent = path.substring(0, idx);
-    var name = path.substring(idx + 1);
-    var parentUrl = parent ? '/me/drive/root:' + encPath(parent) + ':/children' : '/me/drive/root/children';
-    await graphRequest(parentUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: name, folder: {}, '@microsoft.graph.conflictBehavior': 'rename' })
-    });
-  }
-
-  async function graphReadText(path){
-    try {
-      var res = await graphRequest('/me/drive/root:' + encPath(path) + ':/content');
-      return await res.text();
-    } catch(e){
-      if (e.status === 404) return '';
-      throw e;
+  // ---------- Supabase: sign-in ----------
+  function pickStorage(){
+    try { var t = '__inv_t'; window.localStorage.setItem(t, '1'); window.localStorage.removeItem(t); return window.localStorage; }
+    catch(e){
+      var m = {};   // storage blocked: keep the session in memory only
+      return { getItem: function(k){ return k in m ? m[k] : null; }, setItem: function(k, v){ m[k] = String(v); }, removeItem: function(k){ delete m[k]; } };
     }
   }
 
-  async function graphWriteContent(path, body, contentType){
-    await graphRequest('/me/drive/root:' + encPath(path) + ':/content', {
-      method: 'PUT',
-      headers: { 'Content-Type': contentType },
-      body: body
-    });
+  function sbFail(err){
+    var msg = (err && (err.message || err.error_description || err.msg)) || String(err || 'unknown error');
+    var code = err && (err.code || err.status);
+    if (/invalid login credentials/i.test(msg)) return 'That email or password was not accepted.';
+    if (code === '42P01' || code === 'PGRST205' || /does not exist|schema cache|could not find the table/i.test(msg))
+      return 'The database tables are missing. Run inventory-setup.sql in Supabase (SQL Editor) and reload.';
+    if (/bucket not found/i.test(msg)) return 'The photo storage is missing. Run inventory-setup.sql in Supabase (SQL Editor) and reload.';
+    if (/failed to fetch|networkerror|load failed/i.test(msg)) return 'Could not reach Supabase. Check your connection.';
+    return msg;
   }
 
-  async function graphDelete(path){
-    try { await graphRequest('/me/drive/root:' + encPath(path), { method: 'DELETE' }); } catch(e){ /* already gone */ }
+  function showGate(msg){
+    gate.classList.add('open');
+    gateError.textContent = msg || '';
+    gateError.style.display = msg ? 'block' : 'none';
+    gateBtn.disabled = false;
   }
+  function hideGate(){ gate.classList.remove('open'); gatePw.value = ''; }
 
-  async function loadPhotoUrlMap(folderPath){
-    var map = {};
+  gateForm.addEventListener('submit', async function(e){
+    e.preventDefault();
+    if (!sb) return;
+    gateBtn.disabled = true;
+    gateError.style.display = 'none';
     try {
-      var res = await graphRequest('/me/drive/root:' + encPath(folderPath) + ':/children?$top=999');
-      var data = await res.json();
-      (data.value || []).forEach(function(item){ map[item.name] = item['@microsoft.graph.downloadUrl']; });
-    } catch(e){ /* folder empty or missing */ }
-    return map;
-
-  }
-
-  // ---------- sign-in (redirect flow) ----------
-  // Microsoft limits browser-app sign-ins to about 24 hours. Instead of a popup, we use a full-page
-  // redirect with the remembered username: if your Microsoft session is still alive, you bounce to
-  // Microsoft and straight back with no typing.
-  function getHint(){ try { return localStorage.getItem(HINT_KEY) || ''; } catch(e){ return ''; } }
-  function setHint(v){ try { if (v) localStorage.setItem(HINT_KEY, v); else localStorage.removeItem(HINT_KEY); } catch(e){} }
-  function autoRedirectAllowed(){
-    try {
-      var last = parseInt(localStorage.getItem(AUTO_KEY) || '0', 10);
-      return !last || (Date.now() - last) > AUTO_COOLDOWN_MS;
-    } catch(e){ return false; }
-  }
-  function markAutoRedirect(){ try { localStorage.setItem(AUTO_KEY, String(Date.now())); } catch(e){} }
-
-  // MSAL sets an "interaction in progress" flag during sign-in. If a sign-in is interrupted the flag
-  // can be left behind and block every later attempt, so clear any leftover flag.
-  function clearStuckInteraction(){
-    [window.sessionStorage, window.localStorage].forEach(function(store){
-      try {
-        var drop = [];
-        for (var i = 0; i < store.length; i++){
-          var k = store.key(i);
-          if (k && /interaction\.status/i.test(k)) drop.push(k);
-        }
-        drop.forEach(function(k){ store.removeItem(k); });
-      } catch(e){}
-    });
-  }
-
-  // Normal page: full-page redirect to Microsoft and back.
-  // Page embedded in the dashboard: Microsoft cannot load inside a frame, so use a popup window instead.
-  async function startSignIn(forcePicker){
-    await msalReady;
-    clearStuckInteraction();
-    var req = { scopes: GRAPH_SCOPES, redirectUri: REDIRECT_URI };
-    var hint = getHint();
-    if (forcePicker) req.prompt = 'select_account';
-    else if (hint) req.loginHint = hint;
-    if (FRAMED){
-      var resp = await msalInstance.loginPopup(req);
-      msalAccount = resp.account;
-      accessToken = resp.accessToken;
-      await afterSignIn();
-      return;
+      var r = await sb.auth.signInWithPassword({ email: gateEmail.value.trim(), password: gatePw.value });
+      if (r.error) throw r.error;
+      await enterApp(r.data.user);
+    } catch(err){
+      showGate(sbFail(err));
     }
-    await msalInstance.loginRedirect(req);
+  });
+
+  signoutBtn.addEventListener('click', async function(){
+    if (!sb) return;
+    try { await sb.auth.signOut(); } catch(e){ console.error(e); }
+    resetState();   // also runs from the SIGNED_OUT event; harmless twice
+  });
+
+  function resetState(){
+    user = null; writable = false;
+    items = []; containers = [];
+    msAccount = null; accessToken = null; odReady = false;
+    closeForm(); closeContainerPanel(); closeBackupPanel(); closeLightbox();
+    addBtn.disabled = true; containersBtn.disabled = true; backupBtn.disabled = true;
+    reloadBtn.style.display = 'none'; signoutBtn.style.display = 'none';
+    headerCount.style.display = 'none';
+    setLoading(false);
+    setStatus('', 'Not signed in');
+    refreshContainerSelect(); renderContainerList(); refreshDatalists();
+    showGate('');
+    render();
   }
 
-  async function signIn(){
+  async function enterApp(u){
+    user = u;
+    hideGate();
+    reloadBtn.style.display = 'inline-flex';
+    signoutBtn.style.display = 'inline-flex';
+    setLoading(true, 'Opening your inventory…');
     try {
-      await startSignIn(writable);   // already signed in = "Switch account", so show the picker
+      await loadAllData();
+      writable = true;
+      addBtn.disabled = false;
+      containersBtn.disabled = false;
+      backupBtn.disabled = false;
+      setLoading(false);
+      okStatus();
     } catch(err){
       console.error(err);
       setLoading(false);
-      var code = err && err.errorCode;
-      if (code === 'user_cancelled') return;   // closed the sign-in window on purpose
-      if (code === 'popup_window_error' || code === 'empty_window_error'){
-        alert('Your browser blocked the sign-in window.\n\nAllow pop-ups for this site and try again, or use "Open full page" and sign in there.');
-        return;
-      }
-      var detail = (err && (err.errorCode || err.message)) ? (err.errorCode || err.message) : 'unknown error';
-      alert('Sign-in failed: ' + detail + '\n\nIf this mentions "AADSTS", it\'s worth sending that code back for a fix.');
+      setStatus('off', 'Could not load your inventory — ' + sbFail(err));
     }
-  }
-
-  // Gets a fresh access token without any prompt. If that is impossible (24-hour limit reached) and the
-  // caller is a user action (save/reload), try one popup as a last resort so an unsaved edit isn't lost.
-  async function ensureToken(userAction){
-    try {
-      await msalReady;
-      var resp = await msalInstance.acquireTokenSilent({ scopes: GRAPH_SCOPES, account: msalAccount });
-      accessToken = resp.accessToken;
-      return true;
-    } catch(e){
-      console.warn('Silent token renewal failed:', e && (e.errorCode || e.message));
-      if (!userAction) return false;
-      try {
-        clearStuckInteraction();
-        var resp2 = await msalInstance.acquireTokenPopup({ scopes: GRAPH_SCOPES, account: msalAccount, redirectUri: REDIRECT_URI });
-        accessToken = resp2.accessToken;
-        return true;
-      } catch(e2){
-        console.error(e2);
-        clearStuckInteraction();
-        return false;
-      }
-    }
-  }
-
-  async function afterSignIn(){
-    try { msalInstance.setActiveAccount(msalAccount); } catch(e){}
-    setHint(msalAccount.username);
-    try { localStorage.removeItem(AUTO_KEY); } catch(e){}
-    setLoading(true, 'Signed in — opening your OneDrive folder…');
-    try {
-      await ensureFolder('/' + ONEDRIVE_FOLDER);
-      await ensureFolder('/' + ONEDRIVE_FOLDER + '/photos');
-      await ensureFolder('/' + ONEDRIVE_FOLDER + '/containers');
-      await loadAllData();
-    } finally {
-      setLoading(false);
-    }
-    writable = true;
-    addBtn.disabled = false;
-    containersBtn.disabled = false;
-    reloadBtn.style.display = 'inline-flex';
-    connectBtnLabel.textContent = 'Switch account';
-    setStatus('on', 'Signed in as ' + (msalAccount.username || msalAccount.name) + ' \u2014 ' + items.length + ' item' + (items.length === 1 ? '' : 's'));
     render();
+  }
+
+  // ---------- Supabase: data ----------
+  function fromRow(r){
+    return {
+      id: r.id, description: r.description || '', quantity: r.quantity || 1,
+      keywords: Array.isArray(r.keywords) ? r.keywords : [],
+      weblink: r.web_link || '', onenote: r.onenote_link || '',
+      location: r.location || '', container: r.container || '', drawer: r.drawer || '',
+      locationNotes: r.location_notes || '',
+      containerImageId: r.container_image_id || '',
+      showDrawerPoint: !!r.show_drawer_point,
+      markerX: (r.marker_x === null || r.marker_x === undefined) ? '' : String(r.marker_x),
+      markerY: (r.marker_y === null || r.marker_y === undefined) ? '' : String(r.marker_y),
+      file: r.file || null, photo: r.file && r.file.name ? r.file.name : '', photoUrl: null,
+      rev: r.rev || 1, updated: r.updated_at || ''
+    };
+  }
+  function toRow(it){
+    return {
+      id: it.id, description: it.description, quantity: it.quantity, keywords: it.keywords || [],
+      web_link: it.weblink || '', onenote_link: it.onenote || '',
+      location: it.location || '', container: it.container || '', drawer: it.drawer || '',
+      location_notes: it.locationNotes || '',
+      container_image_id: it.containerImageId || null,
+      show_drawer_point: !!it.showDrawerPoint,
+      marker_x: it.markerX === '' || it.markerX === null || it.markerX === undefined ? null : parseFloat(it.markerX),
+      marker_y: it.markerY === '' || it.markerY === null || it.markerY === undefined ? null : parseFloat(it.markerY),
+      file: it.file || null
+    };
+  }
+  function cFromRow(r){
+    return { id: r.id, name: r.name || '', file: r.file || null, photo: r.file && r.file.name ? r.file.name : '', photoUrl: null, rev: r.rev || 1, updated: r.updated_at || '' };
+  }
+
+  async function readAll(table, col, asc){
+    var out = [], from = 0, page = 1000;
+    for (;;){
+      var r = await sb.from(table).select('*').order(col, { ascending: asc }).order('id').range(from, from + page - 1);
+      if (r.error) throw r.error;
+      out = out.concat(r.data || []);
+      if (!r.data || r.data.length < page) break;
+      from += page;
+    }
+    return out;
+  }
+
+  // Photos live in a private bucket, so each one is shown through a temporary signed address.
+  async function attachUrls(list){
+    var paths = [], byPath = {};
+    list.forEach(function(x){
+      x.photoUrl = null;
+      if (x.file && x.file.id){ var p = user.id + '/' + x.file.id; paths.push(p); byPath[p] = x; }
+    });
+    for (var i = 0; i < paths.length; i += 100){
+      var r = await sb.storage.from(FILE_BUCKET).createSignedUrls(paths.slice(i, i + 100), SIGNED_URL_SECONDS);
+      if (r.error) throw r.error;
+      (r.data || []).forEach(function(d){ if (d && d.signedUrl && byPath[d.path]) byPath[d.path].photoUrl = d.signedUrl; });
+    }
   }
 
   async function loadAllData(){
     setLoadingMsg('Loading your items…');
-    var csvText = await graphReadText('/' + ONEDRIVE_FOLDER + '/inventory.csv');
-    items = csvToItems(csvText);
-    setLoadingMsg('Loading photos for ' + items.length + ' item' + (items.length === 1 ? '' : 's') + '…');
-    var photoMap = await loadPhotoUrlMap('/' + ONEDRIVE_FOLDER + '/photos');
-    items.forEach(function(it){ it.photoUrl = it.photo ? (photoMap[it.photo] || null) : null; });
-
+    var itemRows = await readAll('inventory_items', 'created_at', false);
+    var newItems = itemRows.map(fromRow);
     setLoadingMsg('Loading container images…');
-    var cCsvText = await graphReadText('/' + ONEDRIVE_FOLDER + '/containers.csv');
-    containers = csvToContainers(cCsvText);
-    var cPhotoMap = await loadPhotoUrlMap('/' + ONEDRIVE_FOLDER + '/containers');
-    containers.forEach(function(c){ c.photoUrl = c.photo ? (cPhotoMap[c.photo] || null) : null; });
-
+    var contRows = await readAll('inventory_containers', 'created_at', true);
+    var newContainers = contRows.map(cFromRow);
+    setLoadingMsg('Loading photos for ' + newItems.length + ' item' + (newItems.length === 1 ? '' : 's') + '…');
+    await attachUrls(newItems.concat(newContainers));
+    items = newItems; containers = newContainers;
     refreshContainerSelect();
     renderContainerList();
     refreshDatalists();
   }
 
-  async function reloadFromOneDrive(){
-    if (!writable) return;
+  async function reloadData(){
+    if (!user || busy) return;
     try {
-      setLoading(true, 'Reloading from OneDrive\u2026');
-      if (!(await ensureToken(true))) throw new Error('token refresh failed');
+      setLoading(true, 'Reloading…');
       await loadAllData();
+      writable = true; addBtn.disabled = false; containersBtn.disabled = false; backupBtn.disabled = false;
       setLoading(false);
-      setStatus('on', 'Signed in as ' + (msalAccount.username || msalAccount.name) + ' \u2014 ' + items.length + ' item' + (items.length === 1 ? '' : 's'));
-      render();
+      okStatus();
     } catch(err){
       console.error(err);
       setLoading(false);
-      setStatus('off', 'Signed out \u2014 click Sign in again');
-      writable = false;
-      addBtn.disabled = true;
+      setStatus('off', 'Could not reload — ' + sbFail(err));
     }
-  }
-
-  async function saveCSV(){
-    try {
-      if (!(await ensureToken(true))) throw new Error('token refresh failed');
-      await graphWriteContent('/' + ONEDRIVE_FOLDER + '/inventory.csv', itemsToCSV(items), 'text/csv');
-      setStatus('on', 'Signed in as ' + (msalAccount.username || msalAccount.name) + ' \u2014 ' + items.length + ' item' + (items.length === 1 ? '' : 's'));
-      return true;
-    } catch(err){
-      console.error(err);
-      alert('Could not save to OneDrive. Try signing in again.');
-      setStatus('off', 'Signed out \u2014 click Sign in again');
-      writable = false;
-      addBtn.disabled = true;
-      return false;
-    }
+    render();
   }
 
   function compressToBlob(file, maxDim, quality){
@@ -850,45 +858,49 @@
     });
   }
 
-  async function savePhotoFile(id, file){
-    var blob = await compressToBlob(file, 1024, 0.8);
-    var filename = id + '.jpg';
-    await graphWriteContent('/' + ONEDRIVE_FOLDER + '/photos/' + filename, blob, 'image/jpeg');
-    return { filename: filename, url: URL.createObjectURL(blob) };
+  function newFileId(){ return 'f_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
+
+  // Shrinks a picture and saves it to private storage. Returns the file record and a local address to show now.
+  async function uploadImage(file, maxDim, quality, name){
+    var blob = await compressToBlob(file, maxDim, quality);
+    var fid = newFileId();
+    var r = await sb.storage.from(FILE_BUCKET).upload(user.id + '/' + fid, blob, { contentType: 'image/jpeg', upsert: false });
+    if (r.error) throw r.error;
+    return { file: { id: fid, name: name, size: blob.size, sb: true }, url: URL.createObjectURL(blob) };
   }
 
-  async function deletePhotoFile(filename){
-    if (!filename) return;
-    await graphDelete('/' + ONEDRIVE_FOLDER + '/photos/' + filename);
+  async function removeFiles(files){
+    var paths = (files || []).filter(function(f){ return f && f.id; }).map(function(f){ return user.id + '/' + f.id; });
+    if (!paths.length) return;
+    try { await sb.storage.from(FILE_BUCKET).remove(paths); } catch(e){ console.warn('Could not remove file(s):', e); }
   }
 
-  async function saveContainersCSV(){
+  // Saves one item. Returns {ok:true, rev} or {ok:false, conflict:bool, message}.
+  async function saveItemRow(record, existing){
     try {
-      if (!(await ensureToken(true))) throw new Error('token refresh failed');
-      await graphWriteContent('/' + ONEDRIVE_FOLDER + '/containers.csv', containersToCSV(containers), 'text/csv');
-      return true;
+      if (existing){
+        var upd = toRow(record);
+        upd.rev = existing.rev + 1;
+        upd.updated_at = new Date().toISOString();
+        var r = await sb.from('inventory_items').update(upd).eq('id', record.id).eq('rev', existing.rev).select('id,rev');
+        if (r.error) throw r.error;
+        if (!r.data || !r.data.length) return { ok: false, conflict: true };
+        return { ok: true, rev: upd.rev, updated: upd.updated_at };
+      }
+      var ins = await sb.from('inventory_items').insert(toRow(record)).select('id,rev,updated_at');
+      if (ins.error) throw ins.error;
+      return { ok: true, rev: 1, updated: ins.data && ins.data[0] ? ins.data[0].updated_at : '' };
     } catch(err){
       console.error(err);
-      alert('Could not save containers.csv. Try signing in again.');
-      return false;
+      return { ok: false, message: sbFail(err) };
     }
   }
 
-  async function saveContainerPhotoFile(id, file){
-    var blob = await compressToBlob(file, 1200, 0.82);
-    var filename = id + '.jpg';
-    await graphWriteContent('/' + ONEDRIVE_FOLDER + '/containers/' + filename, blob, 'image/jpeg');
-    return { filename: filename, url: URL.createObjectURL(blob) };
-  }
-
-  async function deleteContainerPhotoFile(filename){
-    if (!filename) return;
-    await graphDelete('/' + ONEDRIVE_FOLDER + '/containers/' + filename);
-  }
-
+  // ---------- form ----------
   // ---------- form ----------
   function openForm(item){
     containerPanel.classList.remove('open');
+    bkpPanel.classList.remove('open');
     editingId = item ? item.id : null;
     fDescription.value = item ? item.description : '';
     fQuantity.value = item ? (item.quantity || 1) : 1;
@@ -922,10 +934,12 @@
     pendingMarkerY = null;
   }
 
+
   addBtn.addEventListener('click', function(){ openForm(null); });
   fCancel.addEventListener('click', closeForm);
-  connectBtn.addEventListener('click', signIn);
-  reloadBtn.addEventListener('click', reloadFromOneDrive);
+  reloadBtn.addEventListener('click', reloadData);
+  backupBtn.addEventListener('click', openBackupPanel);
+  bkpClose.addEventListener('click', closeBackupPanel);
 
   function setPendingPhoto(file){
     if (!file) return;
@@ -956,6 +970,7 @@
   // ---------- container image manager ----------
   function openContainerPanel(){
     formPanel.classList.remove('open');
+    bkpPanel.classList.remove('open');
     cName.value = '';
     cPhoto.value = '';
     pendingContainerPhotoFile = null;
@@ -995,43 +1010,52 @@
     }
   });
 
+
   cSave.addEventListener('click', async function(){
     var name = cName.value.trim();
     if (!name){ cError.textContent = 'Enter a name for this container first'; cError.style.display = 'block'; cName.focus(); return; }
     if (!pendingContainerPhotoFile){ cError.textContent = 'Choose or paste a photo first'; cError.style.display = 'block'; return; }
-    if (!writable){ cError.textContent = 'Connect a folder (Chrome/Edge) before adding container images'; cError.style.display = 'block'; return; }
+    if (!writable){ cError.textContent = 'Sign in before adding container images'; cError.style.display = 'block'; return; }
     cError.style.display = 'none';
     cSave.disabled = true;
     var id = 'container_' + Date.now() + '_' + Math.random().toString(36).slice(2,7);
+    var res = null;
     try {
-      var res = await saveContainerPhotoFile(id, pendingContainerPhotoFile);
-      containers.push({ id: id, name: name, photo: res.filename, photoUrl: res.url, updated: new Date().toISOString() });
-      var ok = await saveContainersCSV();
-      cSave.disabled = false;
-      if (ok){
-        refreshContainerSelect();
-        renderContainerList();
-        cName.value = '';
-        cPhoto.value = '';
-        pendingContainerPhotoFile = null;
-        cPreview.style.display = 'none';
-      }
+      res = await uploadImage(pendingContainerPhotoFile, 1200, 0.82, id + '.jpg');
+      var r = await sb.from('inventory_containers').insert({ id: id, name: name, file: res.file }).select('id,rev,updated_at');
+      if (r.error) throw r.error;
+      containers.push({ id: id, name: name, file: res.file, photo: res.file.name, photoUrl: res.url, rev: 1, updated: r.data && r.data[0] ? r.data[0].updated_at : '' });
+      refreshContainerSelect();
+      renderContainerList();
+      cName.value = '';
+      cPhoto.value = '';
+      pendingContainerPhotoFile = null;
+      cPreview.style.display = 'none';
     } catch(err){
       console.error(err);
-      cError.textContent = 'Could not save that photo.';
+      if (res) await removeFiles([res.file]);
+      cError.textContent = 'Could not save that container image: ' + sbFail(err);
       cError.style.display = 'block';
-      cSave.disabled = false;
     }
+    cSave.disabled = false;
   });
 
   async function deleteContainer(id){
     if (!confirm('Delete this container image? Items linked to it will just show no container image.')) return;
     var c = containers.find(function(x){ return x.id === id; });
+    try {
+      var r = await sb.from('inventory_containers').delete().eq('id', id);
+      if (r.error) throw r.error;
+    } catch(err){
+      console.error(err);
+      alert('Could not delete the container image: ' + sbFail(err));
+      return;
+    }
     containers = containers.filter(function(x){ return x.id !== id; });
-    if (c && c.photo) await deleteContainerPhotoFile(c.photo);
-    await saveContainersCSV();
+    if (c && c.file) await removeFiles([c.file]);
     refreshContainerSelect();
     renderContainerList();
+    render();
   }
 
   // ---------- marker picker ----------
@@ -1095,6 +1119,7 @@
     var location = fLocation.value.trim();
     if (!description){ fError.textContent = 'Enter a description first'; fError.style.display = 'block'; fDescription.focus(); return; }
     if (!location){ fError.textContent = 'Enter a location first'; fError.style.display = 'block'; fLocation.focus(); return; }
+    if (!writable){ fError.textContent = 'Sign in first'; fError.style.display = 'block'; return; }
     fError.style.display = 'none';
     fSave.disabled = true;
 
@@ -1102,19 +1127,18 @@
     var keywords = fKeywords.value.split(',').map(function(k){ return k.trim(); }).filter(Boolean);
     var quantity = parseInt(fQuantity.value, 10);
     if (isNaN(quantity) || quantity < 1) quantity = 1;
-    var photoFilename = '';
-    var photoUrl = null;
     var existing = editingId ? items.find(function(it){ return it.id === editingId; }) : null;
-    if (existing){ photoFilename = existing.photo; photoUrl = existing.photoUrl; }
+    var file = existing ? existing.file : null;
+    var photoUrl = existing ? existing.photoUrl : null;
+    var newFile = null;
 
     if (pendingPhotoFile){
       try {
-        var res = await savePhotoFile(id, pendingPhotoFile);
-        photoFilename = res.filename;
-        photoUrl = res.url;
+        var res = await uploadImage(pendingPhotoFile, 1024, 0.8, id + '.jpg');
+        newFile = res.file; file = res.file; photoUrl = res.url;
       } catch(err){
         console.error(err);
-        fError.textContent = 'Could not save the photo. Item was not saved either.';
+        fError.textContent = 'Could not save the photo (' + sbFail(err) + '). Item was not saved either.';
         fError.style.display = 'block';
         fSave.disabled = false;
         return;
@@ -1130,26 +1154,45 @@
       showDrawerPoint: !!(fShowPoint.checked && fContainerImage.value && pendingMarkerX !== null),
       markerX: (fShowPoint.checked && pendingMarkerX !== null) ? pendingMarkerX : '',
       markerY: (fShowPoint.checked && pendingMarkerY !== null) ? pendingMarkerY : '',
-      photo: photoFilename, photoUrl: photoUrl,
-      updated: new Date().toISOString()
+      file: file, photo: file ? file.name : '', photoUrl: photoUrl
     };
 
-    if (editingId){ items = items.map(function(it){ return it.id === editingId ? record : it; }); }
+    var out = await saveItemRow(record, existing);
+    if (!out.ok){
+      if (newFile) await removeFiles([newFile]);   // do not leave an unused picture behind
+      fSave.disabled = false;
+      if (out.conflict){
+        alert('This item was changed on another device, so your edit was not saved. The list will reload.');
+        closeForm();
+        reloadData();
+        return;
+      }
+      fError.textContent = 'Could not save the item: ' + out.message;
+      fError.style.display = 'block';
+      return;
+    }
+    record.rev = out.rev; record.updated = out.updated;
+    if (newFile && existing && existing.file) await removeFiles([existing.file]);
+    if (existing){ items = items.map(function(it){ return it.id === editingId ? record : it; }); }
     else { items.unshift(record); }
-
-    var ok = await saveCSV();
     fSave.disabled = false;
-    if (ok){ closeForm(); refreshDatalists(); render(); }
+    closeForm(); refreshDatalists(); okStatus(); render();
   });
 
   async function deleteItem(id){
-    if (!confirm('Delete this item? Its photo file will be removed too.')) return;
+    if (!confirm('Delete this item? Its photo will be removed too.')) return;
     var it = items.find(function(i){ return i.id === id; });
+    try {
+      var r = await sb.from('inventory_items').delete().eq('id', id);
+      if (r.error) throw r.error;
+    } catch(err){
+      console.error(err);
+      alert('Could not delete the item: ' + sbFail(err));
+      return;
+    }
     items = items.filter(function(i){ return i.id !== id; });
-    if (it && it.photo) await deletePhotoFile(it.photo);
-    await saveCSV();
-    refreshDatalists();
-    render();
+    if (it && it.file) await removeFiles([it.file]);
+    refreshDatalists(); okStatus(); render();
   }
 
   function matches(item, q){
@@ -1180,7 +1223,7 @@
 
     if (!writable && items.length === 0){
       emptyEl.style.display = 'block';
-      emptyEl.innerHTML = '<p>Sign in with Microsoft to load or create your inventory spreadsheet.</p>';
+      emptyEl.innerHTML = user ? '<p>Your inventory could not be loaded. Try Reload.</p>' : '<p>Sign in to open your inventory.</p>';
       listEl.innerHTML = '';
       return;
     }
@@ -1242,82 +1285,539 @@
     });
   }
 
+  // ---------- OneDrive: backups and the one-time copy of the old data ----------
+  // OneDrive is never used to run the app. Microsoft sign-in happens only when you press its button.
+  function getHint(){ try { return localStorage.getItem(HINT_KEY) || ''; } catch(e){ return ''; } }
+  function setHint(v){ try { if (v) localStorage.setItem(HINT_KEY, v); else localStorage.removeItem(HINT_KEY); } catch(e){} }
+
+  function loadScript(src){
+    return new Promise(function(resolve, reject){
+      var s = document.createElement('script');
+      s.src = src; s.onload = resolve;
+      s.onerror = function(){ reject(new Error('Could not load the Microsoft sign-in library. Check your connection.')); };
+      document.head.appendChild(s);
+    });
+  }
+
+  async function getMsal(){
+    if (msalInstance) return msalInstance;
+    if (!window.msal) await loadScript(MSAL_SRC);
+    var m = new window.msal.PublicClientApplication({
+      auth: { clientId: CLIENT_ID, authority: 'https://login.microsoftonline.com/consumers', redirectUri: REDIRECT_URI, navigateToLoginRequestUrl: false },
+      cache: { cacheLocation: 'localStorage' }
+    });
+    await m.initialize();
+    msalInstance = m;
+    return m;
+  }
+
+  // MSAL sets an "interaction in progress" flag during sign-in. If a sign-in is interrupted the flag
+  // can be left behind and block every later attempt, so clear any leftover flag.
+  function clearStuckInteraction(){
+    [window.sessionStorage, window.localStorage].forEach(function(store){
+      try {
+        var drop = [];
+        for (var i = 0; i < store.length; i++){
+          var k = store.key(i);
+          if (k && /interaction\.status/i.test(k)) drop.push(k);
+        }
+        drop.forEach(function(k){ store.removeItem(k); });
+      } catch(e){}
+    });
+  }
+
+  function setMsAccount(account, token){
+    msAccount = account; accessToken = token || accessToken; odReady = !!(account && token);
+    if (account && account.username) setHint(account.username);
+    try { if (msalInstance) msalInstance.setActiveAccount(account); } catch(e){}
+  }
+
+  // Gets a Graph token without any prompt. False when the Microsoft sign-in has lapsed or never happened.
+  async function odToken(){
+    try {
+      var m = await getMsal();
+      if (!msAccount){
+        var accts = m.getAllAccounts();
+        if (!accts.length) return false;
+        msAccount = accts[0];
+        try { m.setActiveAccount(msAccount); } catch(e){}
+      }
+      var r = await m.acquireTokenSilent({ scopes: GRAPH_SCOPES, account: msAccount });
+      accessToken = r.accessToken;
+      return true;
+    } catch(e){
+      console.warn('OneDrive token not available:', e && (e.errorCode || e.message));
+      return false;
+    }
+  }
+
+  // Normal page: full-page redirect to Microsoft and back. Embedded page: popup (Microsoft refuses frames).
+  async function msSignIn(){
+    try {
+      var m = await getMsal();
+      clearStuckInteraction();
+      var req = { scopes: GRAPH_SCOPES, redirectUri: REDIRECT_URI };
+      var hint = getHint();
+      if (hint) req.loginHint = hint;
+      if (FRAMED){
+        var resp = await m.loginPopup(req);
+        setMsAccount(resp.account, resp.accessToken);
+        logMsg('Signed in to OneDrive as ' + (resp.account.username || 'your account') + '.');
+        drawBackupPanel();
+        return;
+      }
+      try { sessionStorage.setItem(MS_RETURN_KEY, '1'); } catch(e){}
+      await m.loginRedirect(req);
+    } catch(err){
+      console.error(err);
+      clearStuckInteraction();
+      var code = err && err.errorCode;
+      if (code === 'user_cancelled') return;
+      if (code === 'popup_window_error' || code === 'empty_window_error'){
+        alert('Your browser blocked the sign-in window.\n\nAllow pop-ups for this site and try again, or use "Open full page" and sign in there.');
+        return;
+      }
+      alert('Microsoft sign-in failed: ' + ((err && (err.errorCode || err.message)) || 'unknown error'));
+    }
+  }
+
+  // Back from the full-page redirect to Microsoft.
+  async function finishMsReturn(){
+    try {
+      var m = await getMsal();
+      var resp = await m.handleRedirectPromise();
+      clearStuckInteraction();
+      if (resp && resp.account){
+        setMsAccount(resp.account, resp.accessToken);
+        if (writable){ openBackupPanel(); logMsg('Signed in to OneDrive as ' + (resp.account.username || 'your account') + '.'); }
+      }
+    } catch(err){
+      console.error(err);
+      clearStuckInteraction();
+      if (writable){ openBackupPanel(); logMsg('OneDrive sign-in failed: ' + (err.errorCode || err.message || 'unknown error')); }
+    }
+  }
+
+  function encPath(p){
+    return p.split('/').map(function(seg){ return encodeURIComponent(seg); }).join('/');
+  }
+
+  async function graphRequest(path, options){
+    options = options || {};
+    options.headers = Object.assign({ Authorization: 'Bearer ' + accessToken }, options.headers || {});
+    var res = await fetch(path.indexOf('http') === 0 ? path : GRAPH + path, options);
+    if (!res.ok){
+      var body = await res.text().catch(function(){ return ''; });
+      var err = new Error('OneDrive ' + res.status + ': ' + body.slice(0, 200));
+      err.status = res.status;
+      throw err;
+    }
+    return res;
+  }
+
+  async function pathExists(path){
+    try { await graphRequest('/me/drive/root:' + encPath(path)); return true; }
+    catch(e){ return false; }
+  }
+
+  async function ensureFolder(path){
+    if (await pathExists(path)) return;
+    var idx = path.lastIndexOf('/');
+    var parent = path.substring(0, idx);
+    var name = path.substring(idx + 1);
+    var parentUrl = parent ? '/me/drive/root:' + encPath(parent) + ':/children' : '/me/drive/root/children';
+    await graphRequest(parentUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: name, folder: {}, '@microsoft.graph.conflictBehavior': 'replace' })
+    });
+  }
+
+  async function ensureFolderChain(path){
+    var parts = path.split('/'), cum = '';
+    for (var i = 0; i < parts.length; i++){
+      cum += '/' + parts[i];
+      await ensureFolder(cum);
+    }
+  }
+
+  async function graphReadText(path){
+    try {
+      var res = await graphRequest('/me/drive/root:' + encPath(path) + ':/content');
+      return await res.text();
+    } catch(e){
+      if (e.status === 404) return '';
+      throw e;
+    }
+  }
+
+  async function graphReadBlob(path){
+    var res = await graphRequest('/me/drive/root:' + encPath(path) + ':/content');
+    return await res.blob();
+  }
+
+  async function graphWriteContent(path, body, contentType){
+    await graphRequest('/me/drive/root:' + encPath(path) + ':/content', {
+      method: 'PUT',
+      headers: { 'Content-Type': contentType },
+      body: body
+    });
+  }
+
+  // name -> size for every file in a folder (all pages). A missing folder gives an empty list.
+  async function graphListMap(folder){
+    var map = {};
+    var url = '/me/drive/root:' + encPath('/' + folder) + ':/children?$top=200';
+    try {
+      while (url){
+        var res = await graphRequest(url);
+        var data = await res.json();
+        (data.value || []).forEach(function(it){ if (!it.folder) map[it.name] = it.size; });
+        url = data['@odata.nextLink'] || '';
+      }
+    } catch(e){
+      if (e.status !== 404) throw e;
+    }
+    return map;
+  }
+
+  // The name a copy has in Backup/Files. Must match Get-BackupName in browser-tools-backup.ps1.
+  function backupName(id, name){
+    var n = name || 'file';
+    n = n.replace(/[\\\/:*?"<>|#%]+/g, '-');
+    if (n.length > 80) n = n.slice(-80);
+    n = n.replace(/[. ]+$/, '');
+    return id + ' ' + n;
+  }
+
+  async function gzipText(text){
+    var cs = new CompressionStream('gzip');
+    var w = cs.writable.getWriter();
+    w.write(new TextEncoder().encode(text)); w.close();
+    return new Uint8Array(await new Response(cs.readable).arrayBuffer());
+  }
+  async function gunzipBytes(bytes){
+    var ds = new DecompressionStream('gzip');
+    var w = ds.writable.getWriter();
+    w.write(bytes); w.close();
+    return new TextDecoder().decode(await new Response(ds.readable).arrayBuffer());
+  }
+
+  function pad2(n){ return (n < 10 ? '0' : '') + n; }
+  function stamp(){
+    var d = new Date();
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + '_' + pad2(d.getHours()) + pad2(d.getMinutes()) + pad2(d.getSeconds());
+  }
+
+  // ---------- backup panel ----------
+  function bkpLogClear(){ bkpLog.textContent = ''; }
+  function bkpLogLine(t, replaceLast){
+    var lines = bkpLog.textContent ? bkpLog.textContent.split('\n') : [];
+    if (replaceLast && lines.length) lines[lines.length - 1] = t; else lines.push(t);
+    bkpLog.textContent = lines.join('\n');
+    bkpLog.style.display = 'block';
+    bkpLog.scrollTop = bkpLog.scrollHeight;
+  }
+  // (named bkpLog above is the element; this wrapper is what the code calls)
+  function logMsg(t, replaceLast){ bkpLogLine(t, replaceLast); }
+
+  function setBusy(b){ busy = b; drawBackupPanel(); }
+
+  function drawBackupPanel(){
+    var who = msAccount && msAccount.username ? msAccount.username : 'your Microsoft account';
+    bkpState.textContent = odReady ? ('OneDrive: signed in as ' + who) : 'OneDrive: not signed in';
+    bkpSignin.style.display = odReady ? 'none' : 'inline-block';
+    bkpSignin.disabled = busy;
+    bkpNow.disabled = busy || !odReady || !writable;
+    bkpOld.disabled = busy || !odReady || !writable;
+    bkpCheck.disabled = busy || !writable;
+    bkpImport.disabled = busy || !writable;
+    var last = '';
+    try { last = localStorage.getItem(LAST_BACKUP_KEY) || ''; } catch(e){}
+    bkpLast.textContent = last ? 'Last backup from this browser: ' + new Date(last).toLocaleString() : 'No backup made from this browser yet.';
+  }
+
+  function closeBackupPanel(){ if (bkpPanel) bkpPanel.classList.remove('open'); }
+
+  async function openBackupPanel(){
+    formPanel.classList.remove('open');
+    containerPanel.classList.remove('open');
+    bkpPanel.classList.add('open');
+    drawBackupPanel();
+    odReady = await odToken();
+    drawBackupPanel();
+  }
+
+  bkpSignin.addEventListener('click', msSignIn);
+  bkpNow.addEventListener('click', function(){ runBackup(); });
+  bkpOld.addEventListener('click', function(){ importOld(); });
+  bkpCheck.addEventListener('click', function(){ checkPhotos(); });
+  bkpImport.addEventListener('click', function(){ bkpFile.value = ''; bkpFile.click(); });
+  bkpFile.addEventListener('change', function(){ if (bkpFile.files[0]) importBackup(bkpFile.files[0]); });
+
+  async function runBackup(){
+    if (busy || !writable) return;
+    setBusy(true); bkpLogClear();
+    try {
+      if (!(await odToken())){ odReady = false; throw new Error('The OneDrive sign-in has lapsed. Press "Sign in with Microsoft", then try again.'); }
+      logMsg('Reading the database…');
+      var itemRows = await readAll('inventory_items', 'created_at', false);
+      var contRows = await readAll('inventory_containers', 'created_at', true);
+      var counts = { items: itemRows.length, containers: contRows.length };
+      var text = JSON.stringify({ app: 'inventory-locator', version: 1, source: 'backup button', made: new Date().toISOString(), counts: counts, items: itemRows, containers: contRows });
+      var bytes, ext = '.json.gz', ctype = 'application/gzip';
+      if (window.CompressionStream && window.DecompressionStream){
+        bytes = await gzipText(text);
+        if ((await gunzipBytes(bytes)) !== text) throw new Error('The data file did not read back correctly, so nothing was saved.');
+      } else {
+        bytes = new TextEncoder().encode(text); ext = '.json'; ctype = 'application/json';
+      }
+      var fname = 'inventory-backup-' + stamp() + ext;
+      logMsg('Saving ' + fname + '…');
+      await ensureFolderChain(BACKUP_FOLDER);
+      await graphWriteContent('/' + BACKUP_FOLDER + '/' + fname, bytes, ctype);
+      var listed = await graphListMap(BACKUP_FOLDER);
+      if (listed[fname] !== bytes.length) throw new Error('OneDrive does not show the data file at the expected size.');
+      logMsg('Saved ' + fname + ': ' + counts.items + ' item' + (counts.items === 1 ? '' : 's') + ', ' + counts.containers + ' container image' + (counts.containers === 1 ? '' : 's') + '.', true);
+
+      // readable spreadsheet copies (overwritten each time)
+      await graphWriteContent('/' + BACKUP_FOLDER + '/inventory-latest.csv', itemsToCSV(itemRows.map(fromRow)), 'text/csv');
+      await graphWriteContent('/' + BACKUP_FOLDER + '/containers-latest.csv', containersToCSV(contRows.map(cFromRow)), 'text/csv');
+      logMsg('Updated inventory-latest.csv and containers-latest.csv.');
+
+      // pictures
+      var recs = [];
+      itemRows.concat(contRows).forEach(function(r){ if (r.file && r.file.id) recs.push(r.file); });
+      var filesFolder = BACKUP_FOLDER + '/Files';
+      var copied = 0, there = 0, failed = [], progressing = false;
+      if (recs.length){
+        await ensureFolderChain(filesFolder);
+        var have = await graphListMap(filesFolder);
+        for (var i = 0; i < recs.length; i++){
+          var rec = recs[i];
+          var bname = backupName(rec.id, rec.name);
+          if (have[bname] !== undefined && (!rec.size || have[bname] === rec.size)){ there++; continue; }
+          try {
+            if (i % 20 === 19 && !(await odToken())) throw new Error('OneDrive sign-in lapsed');
+            var d = await sb.storage.from(FILE_BUCKET).download(user.id + '/' + rec.id);
+            if (d.error) throw d.error;
+            if (d.data.size > 4000000) throw new Error('larger than 4 MB');
+            await graphWriteContent('/' + filesFolder + '/' + bname, d.data, 'image/jpeg');
+            copied++;
+          } catch(e){
+            failed.push((rec.name || rec.id) + ': ' + sbFail(e));
+          }
+          logMsg('Copying pictures… ' + (copied + there + failed.length) + ' of ' + recs.length, i > 0 && bkpLog.textContent.split('\n').pop().indexOf('Copying pictures') === 0);
+        }
+      }
+      logMsg('Pictures: ' + copied + ' copied, ' + there + ' already in the backup, ' + failed.length + ' NOT backed up.', progressing);
+      failed.slice(0, 10).forEach(function(f){ logMsg('  Not backed up: ' + f); });
+      if (failed.length){ logMsg('Some pictures were not backed up. Press Check the photos, then back up again.'); }
+      else { logMsg('Backup complete.'); }
+      try { localStorage.setItem(LAST_BACKUP_KEY, new Date().toISOString()); } catch(e){}
+    } catch(err){
+      console.error(err);
+      logMsg('BACKUP PROBLEM: ' + (err && err.message ? err.message : err));
+    }
+    setBusy(false);
+  }
+
+  async function importBackup(file){
+    if (busy || !writable) return;
+    setBusy(true); bkpLogClear();
+    try {
+      var bytes = new Uint8Array(await file.arrayBuffer());
+      var text = (bytes[0] === 0x1f && bytes[1] === 0x8b) ? await gunzipBytes(bytes) : new TextDecoder().decode(bytes);
+      var data = JSON.parse(text);
+      if (!data || data.app !== 'inventory-locator' || !Array.isArray(data.items) || !Array.isArray(data.containers)) throw new Error('That is not an Inventory Locator backup file.');
+      var haveI = {}, haveC = {};
+      items.forEach(function(x){ haveI[x.id] = true; });
+      containers.forEach(function(x){ haveC[x.id] = true; });
+      var newC = data.containers.filter(function(r){ return r && r.id && !haveC[r.id]; });
+      var newI = data.items.filter(function(r){ return r && r.id && !haveI[r.id]; });
+      if (!newC.length && !newI.length){ logMsg('Nothing to add: everything in this backup is already here.'); setBusy(false); return; }
+      if (!confirm('This backup holds ' + newI.length + ' item(s) and ' + newC.length + ' container image(s) that are not here. Add them? Existing items are left as they are.')){ logMsg('Cancelled.'); setBusy(false); return; }
+      async function put(table, rows){
+        for (var i = 0; i < rows.length; i += 200){
+          var chunk = rows.slice(i, i + 200).map(function(r){ var o = Object.assign({}, r); o.user_id = user.id; return o; });
+          var r2 = await sb.from(table).upsert(chunk, { onConflict: 'id', ignoreDuplicates: true });
+          if (r2.error) throw r2.error;
+        }
+      }
+      await put('inventory_containers', newC);
+      await put('inventory_items', newI);
+      logMsg('Added ' + newI.length + ' item(s) and ' + newC.length + ' container image(s).');
+      await loadAllData();
+      okStatus(); render();
+      setBusy(false);
+      await checkPhotos();
+      return;
+    } catch(err){
+      console.error(err);
+      logMsg('IMPORT PROBLEM: ' + sbFail(err));
+    }
+    setBusy(false);
+  }
+
+  // Makes sure every picture the records point to is in storage; restores missing ones from the OneDrive backup.
+  async function checkPhotos(){
+    if (busy || !writable) return;
+    setBusy(true);
+    try {
+      var recs = [];
+      items.concat(containers).forEach(function(x){ if (x.file && x.file.id) recs.push(x.file); });
+      if (!recs.length){ logMsg('No pictures to check.'); setBusy(false); return; }
+      var inStore = {}, offset = 0;
+      for (;;){
+        var l = await sb.storage.from(FILE_BUCKET).list(user.id, { limit: 1000, offset: offset });
+        if (l.error) throw l.error;
+        (l.data || []).forEach(function(o){ inStore[o.name] = true; });
+        if (!l.data || l.data.length < 1000) break;
+        offset += 1000;
+      }
+      var missing = recs.filter(function(r){ return !inStore[r.id]; });
+      if (!missing.length){ logMsg('All ' + recs.length + ' picture' + (recs.length === 1 ? ' is' : 's are') + ' in storage.'); setBusy(false); return; }
+      logMsg(missing.length + ' of ' + recs.length + ' pictures are missing from storage.');
+      if (!(await odToken())){
+        odReady = false;
+        logMsg('Sign in to OneDrive (button above) and press Check the photos again to restore them from Backup/Files.');
+        setBusy(false); return;
+      }
+      var have = await graphListMap(BACKUP_FOLDER + '/Files');
+      var restored = 0, failed = [];
+      for (var i = 0; i < missing.length; i++){
+        var rec = missing[i], bname = backupName(rec.id, rec.name);
+        try {
+          if (have[bname] === undefined) throw new Error('not in the OneDrive backup');
+          var blob = await graphReadBlob('/' + BACKUP_FOLDER + '/Files/' + bname);
+          var up = await sb.storage.from(FILE_BUCKET).upload(user.id + '/' + rec.id, blob, { contentType: 'image/jpeg', upsert: false });
+          if (up.error) throw up.error;
+          restored++;
+        } catch(e){ failed.push((rec.name || rec.id) + ': ' + sbFail(e)); }
+      }
+      logMsg('Restored ' + restored + ' picture(s); ' + failed.length + ' could not be restored.');
+      failed.slice(0, 10).forEach(function(f){ logMsg('  ' + f); });
+      await loadAllData(); render();
+    } catch(err){
+      console.error(err);
+      logMsg('CHECK PROBLEM: ' + sbFail(err));
+    }
+    setBusy(false);
+  }
+
+  function validIso(s){ var d = new Date(s); return (s && !isNaN(d.getTime())) ? d.toISOString() : null; }
+
+  // One-time copy of the old OneDrive files (inventory.csv, containers.csv, photos/, containers/) into the database.
+  // Nothing in OneDrive is changed or deleted.
+  async function importOld(){
+    if (busy || !writable) return;
+    setBusy(true); bkpLogClear();
+    try {
+      if (!(await odToken())){ odReady = false; throw new Error('The OneDrive sign-in has lapsed. Press "Sign in with Microsoft", then try again.'); }
+      logMsg('Reading the old OneDrive files…');
+      var oldItems = csvToItems(await graphReadText('/' + ONEDRIVE_FOLDER + '/inventory.csv'));
+      var oldConts = csvToContainers(await graphReadText('/' + ONEDRIVE_FOLDER + '/containers.csv'));
+      var haveI = {}, haveC = {};
+      items.forEach(function(x){ haveI[x.id] = true; });
+      containers.forEach(function(x){ haveC[x.id] = true; });
+      var newC = oldConts.filter(function(c){ return !haveC[c.id]; });
+      var newI = oldItems.filter(function(i){ return !haveI[i.id]; });
+      if (!newC.length && !newI.length){
+        logMsg(oldItems.length || oldConts.length ? 'Nothing to copy: everything in the old files is already in the database.' : 'No inventory.csv or containers.csv found in ' + ONEDRIVE_FOLDER + '.');
+        setBusy(false); return;
+      }
+      if (!confirm('Copy ' + newI.length + ' item(s) and ' + newC.length + ' container image(s), with their photos, from the old OneDrive files into the database?\n\nNothing in OneDrive is changed or deleted.')){ logMsg('Cancelled.'); setBusy(false); return; }
+
+      var base = Date.now(), done = 0, total = newC.length + newI.length, problems = [];
+      async function copyPhoto(folder, filename){
+        if (!filename) return null;
+        var blob = await graphReadBlob('/' + ONEDRIVE_FOLDER + '/' + folder + '/' + filename);
+        var fid = newFileId();
+        var up = await sb.storage.from(FILE_BUCKET).upload(user.id + '/' + fid, blob, { contentType: 'image/jpeg', upsert: false });
+        if (up.error) throw up.error;
+        return { id: fid, name: filename, size: blob.size, sb: true };
+      }
+      function progress(){ logMsg('Copying… ' + done + ' of ' + total, done > 0); }
+      logMsg('Copying… 0 of ' + total);
+
+      for (var ci = 0; ci < newC.length; ci++){
+        var c = newC[ci], cfile = null;
+        try { cfile = await copyPhoto('containers', c.photo); }
+        catch(e){ problems.push('Container image "' + c.name + '": picture not copied (' + sbFail(e) + ')'); }
+        var crow = { id: c.id, name: c.name || 'Container', file: cfile, created_at: new Date(base - (newC.length - ci) * 1000).toISOString() };
+        var cu = validIso(c.updated); if (cu) crow.updated_at = cu;
+        var cr = await sb.from('inventory_containers').insert(crow);
+        if (cr.error){ problems.push('Container image "' + c.name + '": ' + sbFail(cr.error)); if (cfile) await removeFiles([cfile]); }
+        done++; progress();
+      }
+      for (var ii = 0; ii < newI.length; ii++){
+        var it = newI[ii], ifile = null;
+        try { ifile = await copyPhoto('photos', it.photo); }
+        catch(e){ problems.push('"' + it.description + '": photo not copied (' + sbFail(e) + ')'); }
+        it.file = ifile;
+        if (!it.description) it.description = 'Untitled item';
+        var irow = toRow(it);
+        irow.created_at = new Date(base - ii * 1000).toISOString();
+        var iu = validIso(it.updated); if (iu) irow.updated_at = iu;
+        var ir = await sb.from('inventory_items').insert(irow);
+        if (ir.error){ problems.push('"' + it.description + '": ' + sbFail(ir.error)); if (ifile) await removeFiles([ifile]); }
+        done++; progress();
+      }
+      logMsg('Finished copying ' + total + ' record(s), ' + problems.length + ' problem(s).', true);
+      problems.slice(0, 15).forEach(function(p){ logMsg('  ' + p); });
+      await loadAllData();
+      okStatus(); render();
+      logMsg('The old OneDrive files were left where they are. Run Back up to OneDrive next.');
+    } catch(err){
+      console.error(err);
+      logMsg('COPY PROBLEM: ' + sbFail(err));
+    }
+    setBusy(false);
+  }
+
   searchEl.addEventListener('input', render);
 
   (async function init(){
+    document.getElementById('version').textContent = VERSION;
     // MSAL loads this same page inside hidden iframes (the URL comes back with #code=... or #error=...)
-    // and popup windows for its own bookkeeping. Those copies must not run the app or sign in.
-    // A normal embedding (e.g. the dashboard) has no such hash and runs the app as usual.
+    // and popup windows for its own bookkeeping. Those copies must not run the app.
     if (FRAMED && /[#&?](code|error|state)=/.test(window.location.hash)) return;
     if (window.name && window.name.indexOf('msal.') === 0) return;
 
     if (FRAMED){ openFull.href = REDIRECT_URI; openFull.style.display = 'inline-flex'; }
-    // Show progress straight away if we expect to sign in automatically
-    if (getHint() || /[#&?](code|error)=/.test(window.location.hash)) setLoading(true, 'Signing you in…');
-
-    var leaving = false;
-    try {
-      await msalReady;
-      var redirectError = null;
-      var redirectResp = null;
-      try {
-        redirectResp = await msalInstance.handleRedirectPromise();
-      } catch(err){
-        console.error(err);
-        redirectError = err;
-      }
-      clearStuckInteraction();   // nothing can be mid-sign-in on a fresh page load
-
-      if (redirectResp && redirectResp.account){
-        // Just came back from Microsoft
-        msalAccount = redirectResp.account;
-        accessToken = redirectResp.accessToken;
-        await afterSignIn();
-        return;
-      }
-
-      var accounts = msalInstance.getAllAccounts();
-      if (accounts.length > 0 && !redirectError){
-        msalAccount = accounts[0];
-        try { msalInstance.setActiveAccount(msalAccount); } catch(e){}
-        if (await ensureToken(false)){ await afterSignIn(); return; }
-      }
-
-      // No usable session. If this device has signed in before, make one automatic trip to Microsoft
-      // (no typing if your Microsoft session is alive). The cooldown stops any redirect loop.
-      // Not possible inside a frame, where the user taps Sign in and a popup opens instead.
-      if (!FRAMED && !redirectError && getHint() && autoRedirectAllowed()){
-        markAutoRedirect();
-        leaving = true;
-        setLoading(true, 'Signing you back in…');
-        // Safety net: if the browser never actually leaves (e.g. restored from the back button), don't spin forever
-        setTimeout(function(){
-          if (!writable && loading){
-            setLoading(false);
-            setStatus('off', 'Session expired — tap Sign in with Microsoft');
-            render();
-          }
-        }, 15000);
-        try { await startSignIn(false); return; } catch(err){ console.error(err); leaving = false; }
-      }
-
-      setLoading(false);
-      if (redirectError){
-        setStatus('off', 'Sign-in failed (' + (redirectError.errorCode || redirectError.message || 'unknown error') + ') — tap Sign in with Microsoft');
-      } else if (getHint()){
-        setStatus('off', 'Session expired — tap Sign in with Microsoft');
-      } else {
-        setStatus('', 'Not signed in');
-      }
+    if (!window.supabase){
+      setStatus('off', 'The database library did not load — check your connection and reload.');
       render();
+      return;
+    }
+    try {
+      sb = window.supabase.createClient(SB_URL, SB_KEY, { auth: { storageKey: AUTH_KEY, storage: pickStorage(), persistSession: true, autoRefreshToken: true, detectSessionInUrl: false } });
+    } catch(err){
+      console.error(err);
+      setStatus('off', 'Could not start the database connection: ' + sbFail(err));
+      render();
+      return;
+    }
+    sb.auth.onAuthStateChange(function(ev){ if (ev === 'SIGNED_OUT' && user) resetState(); });
+
+    var returning = /[#&?](code|error)=/.test(window.location.hash);
+    try { if (sessionStorage.getItem(MS_RETURN_KEY)){ returning = true; sessionStorage.removeItem(MS_RETURN_KEY); } } catch(e){}
+
+    var hasSaved = false;
+    try { hasSaved = !!localStorage.getItem(AUTH_KEY); } catch(e){}
+    if (hasSaved) setLoading(true, 'Opening your inventory…');
+    try {
+      var s = await sb.auth.getSession();
+      if (s.data && s.data.session){ await enterApp(s.data.session.user); }
+      else { setLoading(false); setStatus('', 'Not signed in'); showGate(''); render(); }
     } catch(err){
       console.error(err);
       setLoading(false);
-      setStatus('off', 'Could not load your inventory — ' + (err && (err.errorCode || err.message) || 'unknown error'));
+      setStatus('off', 'Could not open your inventory — ' + sbFail(err));
+      showGate('');
       render();
-    } finally {
-      if (!leaving) setLoading(false);
     }
+    if (returning) await finishMsReturn();
   })();
 })();
 </script>
