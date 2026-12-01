@@ -145,6 +145,18 @@
   }
   .lightbox-close svg{ width:15px; height:15px; color:var(--ink); }
 
+  .detail{ display:none; position:fixed; inset:0; background:rgba(20,22,20,0.6); z-index:900; align-items:center; justify-content:center; padding:1rem; }
+  .detail.open{ display:flex; }
+  .detail-card{ position:relative; background:var(--paper); border:1px solid var(--line); border-radius:12px; width:100%; max-width:640px; max-height:calc(100vh - 2rem); overflow-y:auto; padding:1.25rem; box-shadow:0 10px 40px rgba(0,0,0,0.25); }
+  .detail-close{ position:absolute; top:10px; right:10px; width:30px; height:30px; border-radius:50%; background:var(--bg); border:1px solid var(--line); display:flex; align-items:center; justify-content:center; cursor:pointer; padding:0; }
+  .detail-close svg{ width:15px; height:15px; color:var(--ink); }
+  .detail-photo{ display:block; width:100%; max-height:min(60vh,460px); object-fit:contain; background:var(--bg); border:1px solid var(--line); border-radius:var(--radius-sm); margin:0 0 12px; cursor:zoom-in; }
+  .detail-title{ font-size:19px; font-weight:600; margin:0 34px 8px 0; }
+  .detail-rows{ display:grid; grid-template-columns:auto 1fr; gap:6px 14px; margin:10px 0; font-size:14px; }
+  .detail-rows dt{ color:var(--ink-faint); font-size:12.5px; padding-top:2px; margin:0; }
+  .detail-rows dd{ margin:0; overflow-wrap:anywhere; white-space:pre-wrap; }
+  .detail-actions{ display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end; margin-top:14px; }
+  .item-card{ cursor:pointer; }
   .item-list{ display:flex; flex-direction:column; gap:8px; }
   .item-card{ display:flex; gap:12px; background:var(--paper); border:1px solid var(--line); border-radius:10px; padding:0.85rem 1rem; align-items:flex-start; }
   .thumb{ width:52px; height:52px; border-radius:var(--radius-sm); object-fit:cover; flex-shrink:0; border:1px solid var(--line); }
@@ -338,6 +350,15 @@
   </div>
 </div>
 
+<div class="detail" id="detail">
+  <div class="detail-card" role="dialog" aria-modal="true" aria-label="Item details">
+    <button class="detail-close" id="detail-close" aria-label="Close">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+    </button>
+    <div id="detail-body"></div>
+  </div>
+</div>
+
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
 <script>
 (function(){
@@ -376,7 +397,7 @@
   var CLIENT_ID = '065e280d-3278-4839-90b4-2b16abac7584';
   var ONEDRIVE_FOLDER = 'marc.kirsten/Browser Tools/Inventory Management';
   var BACKUP_FOLDER = ONEDRIVE_FOLDER + '/Backup';
-  var VERSION = '2026-12-02 · inventory locator v2.1 (Supabase)';
+  var VERSION = '2026-12-02 · inventory locator v2.2 (Supabase)';
   // ====================
 
   var MSAL_SRC = 'https://cdn.jsdelivr.net/npm/@azure/msal-browser@3/lib/msal-browser.min.js';
@@ -1112,6 +1133,53 @@
   lightboxClose.addEventListener('click', closeLightbox);
   lightbox.addEventListener('click', function(e){ if (e.target === lightbox) closeLightbox(); });
 
+  // ---------- item detail pop-up ----------
+  var detailEl = document.getElementById('detail');
+  var detailBody = document.getElementById('detail-body');
+  function closeDetail(){ detailEl.classList.remove('open'); detailBody.innerHTML = ''; }
+  function openDetail(id){
+    var item = items.find(function(i){ return i.id === id; });
+    if (!item) return;
+    var h = '';
+    if (item.photoUrl) h += '<img class="detail-photo" id="detail-photo" src="' + esc(item.photoUrl) + '" alt="">';
+    h += '<h2 class="detail-title">' + esc(item.description) +
+      ((item.quantity && parseInt(item.quantity, 10) !== 1) ? '<span class="qty-badge">×' + esc(String(item.quantity)) + '</span>' : '') + '</h2>';
+    var rows = [];
+    function row(label, val){ if (val !== undefined && val !== null && String(val).trim() !== '') rows.push('<dt>' + label + '</dt><dd>' + esc(String(val)) + '</dd>'); }
+    row('Location', item.location);
+    row('Container', item.container);
+    row('Drawer', item.drawer);
+    row('Notes', item.locationNotes);
+    row('Quantity', item.quantity);
+    row('Keywords', (item.keywords || []).join(', '));
+    if (rows.length) h += '<dl class="detail-rows">' + rows.join('') + '</dl>';
+    var links = '';
+    if (item.weblink) links += '<a class="ext-link" href="' + esc(item.weblink) + '" target="_blank" rel="noopener">' + ICON_LINK + 'Product page</a>';
+    if (item.onenote) links += '<a class="ext-link" href="' + esc(item.onenote) + '" target="_blank" rel="noopener">' + ICON_NOTEBOOK + 'OneNote</a>';
+    var lc = item.containerImageId ? containers.find(function(c){ return c.id === item.containerImageId && c.photoUrl; }) : null;
+    if (lc) links += '<a class="ext-link" href="#" id="detail-container">' + ICON_TARGET + (item.showDrawerPoint ? 'View drawer spot' : 'View container') + '</a>';
+    if (links) h += '<div class="link-row">' + links + '</div>';
+    h += '<div class="detail-actions">' +
+      '<button class="btn-ghost" id="detail-edit"' + (writable ? '' : ' disabled') + '>Edit</button>' +
+      '<button class="btn-ghost" id="detail-del"' + (writable ? '' : ' disabled') + '>Delete</button>' +
+      '<button class="btn-primary" id="detail-done">Close</button></div>';
+    detailBody.innerHTML = h;
+    var ph = document.getElementById('detail-photo');
+    if (ph) ph.addEventListener('click', function(){ openLightbox({ photoUrl: item.photoUrl }, null); });
+    var dc = document.getElementById('detail-container');
+    if (dc) dc.addEventListener('click', function(e){ e.preventDefault(); openLightbox(lc, item); });
+    document.getElementById('detail-edit').addEventListener('click', function(){ closeDetail(); openForm(item); });
+    document.getElementById('detail-del').addEventListener('click', async function(){ await deleteItem(item.id); if (!items.some(function(i){ return i.id === item.id; })) closeDetail(); });
+    document.getElementById('detail-done').addEventListener('click', closeDetail);
+    detailEl.classList.add('open');
+  }
+  document.getElementById('detail-close').addEventListener('click', closeDetail);
+  detailEl.addEventListener('click', function(e){ if (e.target === detailEl) closeDetail(); });
+  document.addEventListener('keydown', function(e){
+    if (e.key !== 'Escape') return;
+    if (lightbox.classList.contains('open')) closeLightbox(); else closeDetail();
+  });
+
   fSave.addEventListener('click', async function(){
     var description = fDescription.value.trim();
     var location = fLocation.value.trim();
@@ -1263,6 +1331,13 @@
           '<button class="del" data-id="' + item.id + '" aria-label="Delete"' + (writable ? '' : ' disabled') + '>' + ICON_TRASH + '</button>' +
         '</div>';
       listEl.appendChild(card);
+    });
+    listEl.querySelectorAll('.item-card').forEach(function(card, i){
+      var item = filtered[i];
+      card.addEventListener('click', function(e){
+        if (e.target.closest('button, a')) return;
+        openDetail(item.id);
+      });
     });
     listEl.querySelectorAll('.edit').forEach(function(btn){
       btn.addEventListener('click', function(){
